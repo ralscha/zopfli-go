@@ -13,20 +13,46 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        experiment: ['', simd]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        go: ['1.27.x', '>=1.28.0-rc.1 <1.29.0']
     runs-on: ${{ matrix.os }}
-    env:
-      GOEXPERIMENT: ${{ matrix.experiment }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go }}
+      - run: go version
       - run: go test ./...
-      - name: Test scalar fallback without AVX
-        if: matrix.experiment == 'simd'
+      - name: Test scalar build
+        if: matrix.go != '1.27.x'
+        run: go test -tags=purego ./...
+      - name: Test runtime fallback
+        if: matrix.go != '1.27.x'
         env:
+          GODEBUG: simd=0
+        run: go test -count=1 ./...
+      - name: Test Go 1.27 experiment
+        if: matrix.go == '1.27.x' && matrix.os != 'ubuntu-24.04-arm'
+        env:
+          GOEXPERIMENT: simd
+        run: go test ./...
+      - name: Test Go 1.27 without AVX
+        if: matrix.go == '1.27.x' && matrix.os == 'ubuntu-latest'
+        env:
+          GOEXPERIMENT: simd
           GODEBUG: cpu.avx=off
         run: go test -count=1 ./...
+      - name: Compare SIMD and scalar compression
+        if: matrix.go != '1.27.x' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/simd')
+        shell: bash
+        run: |
+          go test -v -run '^TestSIMDConfig$' .
+          flags=(-pgo=off -run '^$' -bench '^BenchmarkPureGoGzip$' -benchmem -cpu=1 -benchtime=1x)
+          for round in 1 2 3; do
+            echo "Round $round with SIMD"
+            go test "${flags[@]}" .
+            echo "Round $round with purego"
+            go test -tags=purego "${flags[@]}" .
+          done

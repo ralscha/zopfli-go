@@ -4,8 +4,7 @@ type longestMatchCache struct {
 	built             bool
 	runBudgetExceeded bool
 	runBudget         int
-	length            []uint16
-	dist              []uint16
+	best              []sublenRun // longest match, also the run for single-distance entries
 	same              []uint16
 	runCount          []uint16
 	runStart          []uint32
@@ -52,15 +51,10 @@ func (lmc *longestMatchCache) initWithRunBudget(blocksize, runBudget int) {
 	lmc.built = false
 	lmc.runBudgetExceeded = false
 	lmc.runBudget = maxInt(0, runBudget)
-	if cap(lmc.length) < blocksize {
-		lmc.length = make([]uint16, blocksize)
+	if cap(lmc.best) < blocksize {
+		lmc.best = make([]sublenRun, blocksize)
 	} else {
-		lmc.length = lmc.length[:blocksize]
-	}
-	if cap(lmc.dist) < blocksize {
-		lmc.dist = make([]uint16, blocksize)
-	} else {
-		lmc.dist = lmc.dist[:blocksize]
+		lmc.best = lmc.best[:blocksize]
 	}
 	if cap(lmc.same) < blocksize {
 		lmc.same = make([]uint16, blocksize)
@@ -77,8 +71,8 @@ func (lmc *longestMatchCache) initWithRunBudget(blocksize, runBudget int) {
 	} else {
 		lmc.runStart = lmc.runStart[:blocksize]
 	}
-	for i := range lmc.length {
-		lmc.length[i] = cacheLengthUnfilled
+	for i := range lmc.best {
+		lmc.best[i].end = cacheLengthUnfilled
 	}
 	if cap(lmc.runs) > lmc.runBudget {
 		lmc.runs = lmc.runs[:0:lmc.runBudget]
@@ -92,11 +86,11 @@ func (lmc *longestMatchCache) fullyBuilt() bool {
 }
 
 func (lmc *longestMatchCache) entryFilled(pos int) bool {
-	return lmc.length[pos] != cacheLengthUnfilled
+	return lmc.best[pos].end != cacheLengthUnfilled
 }
 
 func (lmc *longestMatchCache) entryComplete(pos int) bool {
-	length := lmc.length[pos]
+	length := lmc.best[pos].end
 	return length != cacheLengthUnfilled && length != cacheLengthIncomplete
 }
 
@@ -156,32 +150,34 @@ func (lmc *longestMatchCache) appendRun(end, dist uint16) bool {
 	return true
 }
 
+// distanceRunLengthScalar counts equal distances at the start of a nonempty slice.
+func distanceRunLengthScalar(values []uint16) int {
+	first := values[0]
+	for i, v := range values[1:] {
+		if v != first {
+			return i + 1
+		}
+	}
+	return len(values)
+}
+
 func (lmc *longestMatchCache) storeRunsFromSublen(pos int, sublen *[maxMatch + 1]uint16, length int) bool {
 	start := len(lmc.runs)
-	// Ranging over a slice keeps this scan bounds-check free; the previous form
-	// indexed sublen[i] and sublen[i+1] on the array, which the compiler could
-	// not prove in range.
 	values := sublen[minMatch : length+1]
-	if len(values) == 0 {
-		lmc.storeEmptyRuns(pos)
-		return false
-	}
-	dist := values[0]
-	for offset, value := range values[1:] {
-		if value == dist {
-			continue
+	for i := 0; i < len(values); {
+		dist := values[i]
+		n := distanceRunLength(values[i:])
+		if n == len(values) {
+			// storeMatch records this pair in best[pos].
+			lmc.runCount[pos] = 1
+			return true
 		}
-		if !lmc.appendRun(toUint16(minMatch+offset), dist) {
+		i += n
+		if !lmc.appendRun(toUint16(minMatch+i-1), dist) {
 			lmc.runs = lmc.runs[:start]
 			lmc.storeEmptyRuns(pos)
 			return false
 		}
-		dist = value
-	}
-	if !lmc.appendRun(toUint16(minMatch+len(values)-1), dist) {
-		lmc.runs = lmc.runs[:start]
-		lmc.storeEmptyRuns(pos)
-		return false
 	}
 	count := len(lmc.runs) - start
 	lmc.runCount[pos] = toUint16(count)
@@ -191,6 +187,9 @@ func (lmc *longestMatchCache) storeRunsFromSublen(pos int, sublen *[maxMatch + 1
 
 func (lmc *longestMatchCache) runView(pos int) sublenRunView {
 	count := int(lmc.runCount[pos])
+	if count == 1 {
+		return sublenRunView{runs: lmc.best[pos : pos+1]}
+	}
 	start := int(lmc.runStart[pos])
 	return sublenRunView{runs: lmc.runs[start : start+count]}
 }
@@ -215,13 +214,11 @@ func (lmc *longestMatchCache) storeMatch(pos int, distance, length, same uint16,
 	if !runsStored {
 		lmc.storeEmptyRuns(pos)
 	}
-	lmc.dist[pos] = distance
 	lmc.same[pos] = same
-	if complete {
-		lmc.length[pos] = length
-	} else {
-		lmc.length[pos] = cacheLengthIncomplete
+	if !complete {
+		length = cacheLengthIncomplete
 	}
+	lmc.best[pos] = sublenRun{end: length, dist: distance}
 	return complete
 }
 
@@ -229,7 +226,8 @@ func (lmc *longestMatchCache) cachedLongestMatch(pos int) (uint16, uint16, uint1
 	if !lmc.entryComplete(pos) {
 		return 0, 0, 0, false
 	}
-	return lmc.dist[pos], lmc.length[pos], lmc.same[pos], true
+	match := lmc.best[pos]
+	return match.dist, match.end, lmc.same[pos], true
 }
 
 func (lmc *longestMatchCache) cachedSublenRuns(pos int) (sublenRunView, bool) {
@@ -240,11 +238,11 @@ func (lmc *longestMatchCache) cachedSublenRuns(pos int) (sublenRunView, bool) {
 }
 
 func (lmc *longestMatchCache) cachedDistanceForLength(pos, length int) (uint16, bool) {
-	if length < minMatch || !lmc.entryComplete(pos) || length > int(lmc.length[pos]) {
+	if length < minMatch || !lmc.entryComplete(pos) || length > int(lmc.best[pos].end) {
 		return 0, false
 	}
-	if length == int(lmc.length[pos]) {
-		return lmc.dist[pos], true
+	if length == int(lmc.best[pos].end) || lmc.runCount[pos] == 1 {
+		return lmc.best[pos].dist, true
 	}
 	runs := lmc.runView(pos)
 	for i := 0; i < runs.count(); i++ {

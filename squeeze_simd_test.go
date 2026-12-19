@@ -47,7 +47,12 @@ func TestFirstImprovableLengthAllAlignments(t *testing.T) {
 		}
 	}
 	for _, threshold := range []float64{0, math.Inf(1), math.Inf(-1), math.NaN()} {
-		costs := []float64{math.NaN(), math.Inf(-1), -1, math.Copysign(0, -1), 0, 1, math.Inf(1)}
+		// Keep the special values in a range long enough for the vector scan.
+		costs := make([]float64, 64)
+		for i := range costs {
+			costs[i] = math.NaN()
+		}
+		copy(costs[40:], []float64{math.Inf(-1), -1, math.Copysign(0, -1), 0, 1, math.Inf(1)})
 		for start := range costs {
 			want := len(costs)
 			for i := start; i < len(costs); i++ {
@@ -64,6 +69,19 @@ func TestFirstImprovableLengthAllAlignments(t *testing.T) {
 }
 
 var costScanBenchmarkResult int
+
+func BenchmarkDistanceRunLength(b *testing.B) {
+	for _, n := range []int{3, 16, 64, 256} {
+		b.Run(fmt.Sprintf("length-%d", n), func(b *testing.B) {
+			values := make([]uint16, n)
+			fillUint16s(values, 123)
+			b.ReportAllocs()
+			for b.Loop() {
+				distanceRunLength(values)
+			}
+		})
+	}
+}
 
 func BenchmarkFirstImprovableLength(b *testing.B) {
 	for _, count := range []int{3, 16, 64, 256} {

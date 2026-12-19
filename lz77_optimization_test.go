@@ -7,6 +7,53 @@ import (
 
 var benchmarkLZ77StoreSize int
 
+func TestDistanceRunLength(t *testing.T) {
+	// Include every offset within a 512-bit vector and every possible
+	// first mismatch, including the case where the whole slice matches.
+	const count = maxMatch - minMatch + 1
+	var data [count + 32]uint16
+	fillUint16s(data[:], 0x8000)
+	for offset := range 32 {
+		for n := 1; n <= count; n++ {
+			values := data[offset : offset+n]
+			for want := 1; want <= n; want++ {
+				data[offset+want] = 0x8001
+				if got := distanceRunLength(values); got != want {
+					t.Fatalf("offset %d, length %d: got %d, want %d", offset, n, got, want)
+				}
+				data[offset+want] = 0x8000
+			}
+		}
+	}
+}
+
+func TestSingleDistanceMatchNeedsNoRunBudget(t *testing.T) {
+	var lmc longestMatchCache
+	lmc.initWithRunBudget(2, 0)
+	var sublen [maxMatch + 1]uint16
+	fillUint16s(sublen[minMatch:], 47)
+	if !lmc.storeMatch(0, 47, maxMatch, 0, &sublen, true) {
+		t.Fatal("single-distance match exhausted the run budget")
+	}
+	if cap(lmc.runs) != 0 || lmc.runBudgetExceeded {
+		t.Fatal("single-distance match used the run arena")
+	}
+	if d, ok := lmc.cachedDistanceForLength(0, minMatch); !ok || d != 47 {
+		t.Fatalf("minimum length distance = (%d, %v), want (47, true)", d, ok)
+	}
+	// Exhausting the budget on another entry must leave this one intact.
+	sublen[minMatch] = 5
+	if lmc.storeMatch(1, 47, maxMatch, 0, &sublen, true) || !lmc.runBudgetExceeded {
+		t.Fatal("multi-distance match should require run storage")
+	}
+	var decoded [maxMatch + 1]uint16
+	lmc.cacheToSublen(0, maxMatch, &decoded)
+	sublen[minMatch] = 47
+	if decoded != sublen {
+		t.Fatal("cached single-distance match decoded incorrectly")
+	}
+}
+
 func TestSublenPublicationStartsAtMinimumMatch(t *testing.T) {
 	var lmc longestMatchCache
 	lmc.init(1)
@@ -29,7 +76,9 @@ func TestSublenPublicationStartsAtMinimumMatch(t *testing.T) {
 func TestLongestMatchCacheReuseDoesNotRequireClearingRunStorage(t *testing.T) {
 	var lmc longestMatchCache
 	lmc.init(2)
-	fillUint16s(lmc.dist, 0xffff)
+	for i := range lmc.best {
+		lmc.best[i].dist = 0xffff
+	}
 	lmc.runs = append(lmc.runs, sublenRun{end: 0xffff, dist: 0xffff})
 	lmc.init(2)
 
@@ -98,10 +147,10 @@ func TestGreedyParseWarmsLongestMatchCacheWithoutChangingParse(t *testing.T) {
 
 	computed := 0
 	matches := 0
-	for i := range cachedState.lmc.length {
+	for i := range cachedState.lmc.best {
 		if cachedState.lmc.entryFilled(i) {
 			computed++
-			if cachedState.lmc.dist[i] != 0 {
+			if cachedState.lmc.best[i].dist != 0 {
 				matches++
 			}
 		}
@@ -286,10 +335,10 @@ func TestBuildLongestMatchCacheFillsEveryPosition(t *testing.T) {
 		t.Fatal("one-pass cache was not marked fully built")
 	}
 
-	if len(lmc.length) != inend-instart || len(lmc.same) != inend-instart {
-		t.Fatalf("cache metadata lengths = (%d, %d), want %d", len(lmc.length), len(lmc.same), inend-instart)
+	if len(lmc.best) != inend-instart || len(lmc.same) != inend-instart {
+		t.Fatalf("cache metadata lengths = (%d, %d), want %d", len(lmc.best), len(lmc.same), inend-instart)
 	}
-	for pos := range lmc.length {
+	for pos := range lmc.best {
 		if !lmc.entryFilled(pos) || !lmc.entryComplete(pos) {
 			t.Fatalf("cache position %d state = (filled=%v complete=%v), want both true", pos, lmc.entryFilled(pos), lmc.entryComplete(pos))
 		}
