@@ -69,7 +69,18 @@ func randomizeStatFreqs(state *ranState, stats *symbolStats) {
 // can never be improved. Skipping is optional, which is why the caller may then
 // relax the whole remainder of the range without re-testing.
 func firstImprovableLength(costs []float64, start, end int, threshold float64) int {
-	for index, current := range costs[start : end+1] {
+	// Skip whole groups in the common case of long, already optimal
+	// runs. The scalar loop locates the first improvement or scans the tail.
+	rest := costs[start : end+1]
+	for len(rest) >= 8 {
+		if rest[0] > threshold || rest[1] > threshold || rest[2] > threshold || rest[3] > threshold ||
+			rest[4] > threshold || rest[5] > threshold || rest[6] > threshold || rest[7] > threshold {
+			break
+		}
+		start += 8
+		rest = rest[8:]
+	}
+	for index, current := range rest {
 		if current > threshold {
 			return start + index
 		}
@@ -403,7 +414,13 @@ func traceBackwards(size int, lengthArray []uint16, path *[]uint16) {
 }
 
 func followPath(s *blockState, in []byte, instart, inend int, path []uint16, store *lz77Store, h *hash) {
-	store.reserveTokens(store.size + len(path))
+	// Nearly literal-only parses can vary by a few tokens between
+	// iterations. Avoid reallocating all seven arrays for small changes.
+	reserve := len(path)
+	if n := inend - instart; reserve >= n-n/32 && reserve > cap(store.litlens)-store.size {
+		reserve = n
+	}
+	store.reserveTokens(store.size + reserve)
 	if s.lmc != nil && s.lmc.fullyBuilt() {
 		pos := instart
 		for _, length := range path {
@@ -467,13 +484,6 @@ func lz77OptimalRunStat(s *blockState, in []byte, instart, inend int, path *[]ui
 	return cost
 }
 
-func lz77OptimalRunFixed(s *blockState, in []byte, instart, inend int, path *[]uint16, lengthArray []uint16, store *lz77Store, h *hash, costs []float64) float64 {
-	cost := getBestLengthsFixed(s, in, instart, inend, lengthArray, h, costs)
-	traceBackwards(inend-instart, lengthArray, path)
-	followPath(s, in, instart, inend, *path, store, h)
-	return cost
-}
-
 func lz77OptimalWithScratch(s *blockState, in []byte, instart, inend, numIterations int, store *lz77Store, scratch *compressionScratch) {
 	blocksize := inend - instart
 	var lengthArray []uint16
@@ -507,13 +517,20 @@ func lz77OptimalWithScratch(s *blockState, in []byte, instart, inend, numIterati
 	lastCost := 0.0
 	var ran ranState
 	ran.init()
-	lastrandomstep := -1
+	randomized := false
 	lz77Greedy(s, in, instart, inend, &currentStore, h)
 	getStatistics(&currentStore, &stats)
 	for i := range numIterations {
-		currentStore.reset()
-		lz77OptimalRunStat(s, in, instart, inend, path, lengthArray, &stats, &currentStore, h, costs)
-		cost := calculateBlockSizeWithScratch(&currentStore, 0, currentStore.size, 2, huffmanScratchFromCompressionScratch(scratch))
+		// Before randomization a repeated model gives exactly the same
+		// path and histogram. Keep the original iteration numbers and
+		// randomization schedule, including for verbose reporting.
+		repeated := i > 0 && !randomized && s.lmc.fullyBuilt() && stats == lastStats
+		cost := lastCost
+		if !repeated {
+			currentStore.reset()
+			lz77OptimalRunStat(s, in, instart, inend, path, lengthArray, &stats, &currentStore, h, costs)
+			cost = calculateBlockSizeWithScratch(&currentStore, 0, currentStore.size, 2, huffmanScratchFromCompressionScratch(scratch))
+		}
 		if s.options != nil && (s.options.VerboseMore || (s.options.Verbose && cost < bestCost)) {
 			fmt.Fprintf(os.Stderr, "Iteration %d: %d bit\n", i, int(cost))
 		}
@@ -522,9 +539,11 @@ func lz77OptimalWithScratch(s *blockState, in []byte, instart, inend, numIterati
 			bestStats.copyFrom(&stats)
 			bestCost = cost
 		}
-		lastStats.copyFrom(&stats)
-		getStatistics(&currentStore, &stats)
-		if lastrandomstep != -1 {
+		if !repeated {
+			lastStats.copyFrom(&stats)
+			getStatistics(&currentStore, &stats)
+		}
+		if randomized {
 			addWeighedStatFreqs(&stats, 1.0, &lastStats, 0.5, &stats)
 			calculateStatistics(&stats)
 		}
@@ -532,7 +551,7 @@ func lz77OptimalWithScratch(s *blockState, in []byte, instart, inend, numIterati
 			stats.copyFrom(&bestStats)
 			randomizeStatFreqs(&ran, &stats)
 			calculateStatistics(&stats)
-			lastrandomstep = i
+			randomized = true
 		}
 		lastCost = cost
 		if improved {
@@ -544,7 +563,9 @@ func lz77OptimalWithScratch(s *blockState, in []byte, instart, inend, numIterati
 	}
 }
 
-func lz77OptimalFixedWithScratch(s *blockState, in []byte, instart, inend int, store *lz77Store, scratch *compressionScratch) {
+// lz77OptimalFixedWithScratch returns the full fixed-block cost. It only
+// materializes the tokens when the block fits the caller's bit budget.
+func lz77OptimalFixedWithScratch(s *blockState, in []byte, instart, inend int, store *lz77Store, scratch *compressionScratch, maxBits float64) float64 {
 	blocksize := inend - instart
 	var lengthArray []uint16
 	var pathStorage []uint16
@@ -571,7 +592,14 @@ func lz77OptimalFixedWithScratch(s *blockState, in []byte, instart, inend int, s
 	}
 	s.blockstart = instart
 	s.blockend = inend
-	lz77OptimalRunFixed(s, in, instart, inend, path, lengthArray, store, h, costs)
+	// The parser accounts for the payload. Add the three header bits and
+	// the seven-bit end-of-block symbol before comparing block types.
+	cost := 3 + 7 + getBestLengthsFixed(s, in, instart, inend, lengthArray, h, costs)
+	if cost <= maxBits {
+		traceBackwards(blocksize, lengthArray, path)
+		followPath(s, in, instart, inend, *path, store, h)
+	}
+	return cost
 }
 
 func huffmanScratchFromCompressionScratch(scratch *compressionScratch) *huffmanScratch {

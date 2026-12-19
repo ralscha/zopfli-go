@@ -373,8 +373,18 @@ func TestLiteralHeavyStoreReservationIsDensityGatedAndBounded(t *testing.T) {
 	if got := literalHeavyStoreReserve(64*1024, 8*1024, 8*1024); got != 64*1024 {
 		t.Fatalf("reserve for small dense block = %d, want %d", got, 64*1024)
 	}
-	if got := literalHeavyStoreReserve(16*lz77StoreMaxReservedTokens, 8*1024, 8*1024); got != lz77StoreMaxReservedTokens {
-		t.Fatalf("reserve for large dense block = %d, want bounded %d", got, lz77StoreMaxReservedTokens)
+	const limit = lz77StoreInitialTokenLimit
+	if got := literalHeavyStoreReserve(16*limit, 8*1024, 8*1024); got != limit {
+		t.Fatalf("initial reserve for large dense block = %d, want %d", got, limit)
+	}
+	if got := literalHeavyStoreReserve(masterBlockSize, limit, limit); got != masterBlockSize {
+		t.Fatalf("still dense after %d bytes, reserved %d tokens", limit, got)
+	}
+	if got := literalHeavyStoreReserve(masterBlockSize, limit, limit/2); got != 0 {
+		t.Fatalf("density dropped, reserved %d tokens", got)
+	}
+	if got := literalHeavyStoreReserve(16*limit, limit, limit); got != masterBlockSize {
+		t.Fatalf("second reserve for large dense block = %d, want %d", got, masterBlockSize)
 	}
 }
 

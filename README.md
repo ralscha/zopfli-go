@@ -110,6 +110,9 @@ The table below is updated by the benchmark workflow on branch pushes and workfl
 
 Benchmark comparisons use the original upstream Zopfli implementation from https://github.com/google/zopfli.
 
+The historical `mixed-256k` benchmark uses 793 KiB (812,032 bytes). Its name
+and input stay unchanged so CI can compare results across revisions.
+
 <!-- benchmark-summary:start -->
 
 | Corpus | GoMs | PgoMs | CMs | PGO/Go | Go/C | PGO/C | GoBytes | CBytes | GzipBytes |
