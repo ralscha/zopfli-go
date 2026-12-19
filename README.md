@@ -276,16 +276,19 @@ The table below is updated by the benchmark workflow on branch pushes and workfl
 
 Benchmark comparisons use the original upstream Zopfli implementation from https://github.com/google/zopfli.
 
+The historical `mixed-256k` benchmark uses 793 KiB (812,032 bytes). Its name
+and input stay unchanged so CI can compare results across revisions.
+
 <!-- benchmark-summary:start -->
 
 | Corpus | GoMs | PgoMs | CMs | PGO/Go | Go/C | PGO/C | GoBytes | CBytes | GzipBytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| mixed-256k | 2135.48 | 2108.78 | 7612.31 | 0.99 | 0.28 | 0.28 | 3162 | 3162 | 3201 |
-| random-256k | 172.85 | 162.91 | 377.88 | 0.94 | 0.46 | 0.43 | 262183 | 262183 | 262204 |
-| real-files-256k | 739.31 | 688.92 | 2577.39 | 0.93 | 0.29 | 0.27 | 4649 | 4649 | 5033 |
-| records-logs-256k | 834.06 | 768.70 | 2238.52 | 0.92 | 0.37 | 0.34 | 2510 | 2510 | 2661 |
-| tiny-text | 14.84 | 15.87 | 30.52 | 1.07 | 0.49 | 0.52 | 58 | 58 | 62 |
-| web-assets-256k | 739.50 | 678.32 | 2327.62 | 0.92 | 0.32 | 0.29 | 3756 | 3756 | 4073 |
+| mixed-256k | 1670.98 | 1645.57 | 5903.36 | 0.98 | 0.28 | 0.28 | 3162 | 3162 | 3201 |
+| random-256k | 131.22 | 124.04 | 343.90 | 0.95 | 0.38 | 0.36 | 262183 | 262183 | 262204 |
+| real-files-256k | 474.76 | 454.81 | 2036.67 | 0.96 | 0.23 | 0.22 | 4649 | 4649 | 5033 |
+| records-logs-256k | 552.72 | 530.73 | 1867.04 | 0.96 | 0.30 | 0.28 | 2510 | 2510 | 2661 |
+| tiny-text | 9.54 | 9.29 | 26.37 | 0.97 | 0.36 | 0.35 | 58 | 58 | 62 |
+| web-assets-256k | 466.39 | 452.67 | 1865.30 | 0.97 | 0.25 | 0.24 | 3756 | 3756 | 4073 |
 
 <!-- benchmark-summary:end -->
 

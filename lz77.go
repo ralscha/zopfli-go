@@ -19,7 +19,7 @@ type lz77Store struct {
 
 const (
 	lz77StoreDensitySampleBytes = 4096
-	lz77StoreMaxReservedTokens  = 256 * 1024
+	lz77StoreInitialTokenLimit  = 256 * 1024
 )
 
 type blockState struct {
@@ -94,7 +94,12 @@ func literalHeavyStoreReserve(blockSize, consumed, tokenCount int) int {
 	if consumed < lz77StoreDensitySampleBytes || tokenCount < consumed-consumed/4 {
 		return 0
 	}
-	return minInt(blockSize, lz77StoreMaxReservedTokens)
+	// Wait for a second density sample before reserving a full master
+	// block. A short run of literals can precede highly compressible data.
+	if consumed >= lz77StoreInitialTokenLimit {
+		return min(blockSize, masterBlockSize)
+	}
+	return min(blockSize, lz77StoreInitialTokenLimit)
 }
 
 func (s *lz77Store) ensureHistogramChunk(origSize int) {
@@ -466,16 +471,18 @@ func lz77Greedy(s *blockState, in []byte, instart, inend int, store *lz77Store, 
 	storeStart := store.size
 	store.reserveTokens(storeStart + minInt(blockSize, lz77StoreDensitySampleBytes))
 	nextDensityCheck := lz77StoreDensitySampleBytes
-	reservedForLiterals := false
 	matchAvailable := false
 	for i := instart; i < inend; i++ {
 		consumed := i - instart
-		if !reservedForLiterals && consumed >= nextDensityCheck {
+		if consumed >= nextDensityCheck {
 			reserve := literalHeavyStoreReserve(blockSize, consumed, store.size-storeStart)
 			switch {
 			case reserve != 0:
 				store.reserveTokens(storeStart + reserve)
-				reservedForLiterals = true
+				nextDensityCheck = blockSize
+				if consumed < lz77StoreInitialTokenLimit {
+					nextDensityCheck = reserve
+				}
 			case nextDensityCheck <= blockSize/2:
 				nextDensityCheck *= 2
 			default:

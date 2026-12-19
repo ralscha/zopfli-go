@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,8 @@ func benchmarkCorpora() []benchmarkCorpus {
 		textBlock := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 16)
 		configBlock := strings.Repeat("name=alpha\nmode=release\ncache=true\nworkers=8\n", 64)
 		htmlBlock := strings.Repeat("<div class=\"row\"><span>compress me</span><span>1234567890</span></div>\n", 128)
+		// Keep the historical mixed-256k name and its 793 KiB workload
+		// together so CI can compare against previous benchmark runs.
 		mixed := strings.Repeat(textBlock+configBlock+htmlBlock, 64)
 
 		files := loadBenchmarkFiles()
@@ -127,6 +130,24 @@ func BenchmarkPureGoGzip(b *testing.B) {
 			assertGzipRoundTrip(b, corpus.name, out, corpus.data)
 		})
 	}
+}
+
+// BenchmarkLiteralHeavyGzip exercises token growth beyond the initial
+// reservation using the same full master block on every run.
+func BenchmarkLiteralHeavyGzip(b *testing.B) {
+	data := make([]byte, masterBlockSize)
+	if _, err := rand.NewChaCha8([32]byte{4}).Read(data); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	var out []byte
+	b.ResetTimer()
+	for range b.N {
+		out = Gzip(data)
+	}
+	b.StopTimer()
+	assertGzipRoundTrip(b, "literal-heavy", out, data)
 }
 
 func BenchmarkPureGoDeflate(b *testing.B) {

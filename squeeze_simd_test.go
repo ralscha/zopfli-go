@@ -27,7 +27,7 @@ func TestSIMDCompressionMatchesMain(t *testing.T) {
 	}
 }
 
-func TestFirstImprovableLengthBoundaries(t *testing.T) {
+func TestFirstImprovableLengthAllAlignments(t *testing.T) {
 	// Exercise every match length, alignment and first matching lane, including
 	// empty ranges and scalar tails. Values outside the range must be ignored.
 	for start := 0; start < 8; start++ {

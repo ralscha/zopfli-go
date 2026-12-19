@@ -1,6 +1,9 @@
 package zopfli
 
-import "sync"
+import (
+	"bytes"
+	"sync"
+)
 
 type bitWriter struct {
 	out []byte
@@ -14,6 +17,11 @@ func newBitWriter(capHint int) bitWriter {
 }
 
 func (w *bitWriter) bytes() []byte {
+	// A small result can otherwise keep half the input size allocated.
+	// Copy only when the unused space justifies the extra allocation.
+	if cap(w.out) > 64*1024 && len(w.out) < cap(w.out)/4 {
+		w.out = bytes.Clone(w.out)
+	}
 	return w.out
 }
 
@@ -554,8 +562,10 @@ func addLZ77BlockAutoTypeWithScratch(options *Options, final bool, lz77 *lz77Sto
 			lmc = &scratch.lmc
 		}
 		s.initForOptimalParse(options, instart, inend, lmc)
-		lz77OptimalFixedWithScratch(&s, lz77.data, instart, inend, &fixedStore, scratch)
-		fixedCost = calculateBlockSizeWithScratch(&fixedStore, 0, fixedStore.size, 1, huffScratch)
+		// A tie with a stored block favors fixed, but a tie with dynamic
+		// favors dynamic. Only trace the fixed parse if it will be used.
+		maxBits := min(uncompressedCost, dynCost-1)
+		fixedCost = lz77OptimalFixedWithScratch(&s, lz77.data, instart, inend, &fixedStore, scratch, maxBits)
 	}
 	switch {
 	case uncompressedCost < fixedCost && uncompressedCost < dynCost:
@@ -648,7 +658,7 @@ func prepareDeflatePart(options *Options, btype int, in []byte, instart, inend i
 		plan.lz77.init(in)
 		var s blockState
 		s.initForOptimalParse(options, instart, inend, &scratch.lmc)
-		lz77OptimalFixedWithScratch(&s, in, instart, inend, &plan.lz77, scratch)
+		lz77OptimalFixedWithScratch(&s, in, instart, inend, &plan.lz77, scratch, largeFloat)
 		return plan
 	}
 	splitpointsUncompressed := []int(nil)
@@ -745,10 +755,9 @@ func writeDeflatePartPlan(options *Options, final bool, in []byte, plan *deflate
 	}
 }
 
-func deflatePart(options *Options, btype int, final bool, in []byte, instart, inend int, w *bitWriter, numWorkers int) {
-	var scratch compressionScratch
-	plan := prepareDeflatePart(options, btype, in, instart, inend, &scratch, numWorkers)
-	writeDeflatePartPlan(options, final, in, &plan, &scratch, w)
+func deflatePart(options *Options, btype int, final bool, in []byte, instart, inend int, w *bitWriter, numWorkers int, scratch *compressionScratch) {
+	plan := prepareDeflatePart(options, btype, in, instart, inend, scratch, numWorkers)
+	writeDeflatePartPlan(options, final, in, &plan, scratch, w)
 }
 
 func deflate(options *Options, btype int, in []byte, w *bitWriter, numWorkers int) {
@@ -759,16 +768,18 @@ func deflate(options *Options, btype int, in []byte, w *bitWriter, numWorkers in
 		return
 	}
 	if masterBlockSize == 0 {
-		deflatePart(options, btype, true, in, 0, len(in), w, numWorkers)
+		deflatePart(options, btype, true, in, 0, len(in), w, numWorkers, &compressionScratch{})
 		return
 	}
 	parts := 1 + (len(in)-1)/masterBlockSize
 	workers := compressionWorkers(options, numWorkers, parts)
 	if workers == 1 {
+		// Each plan is emitted before the next part reuses the buffers.
+		var scratch compressionScratch
 		for partIndex := range parts {
 			start := partIndex * masterBlockSize
 			end := start + min(masterBlockSize, len(in)-start)
-			deflatePart(options, btype, end == len(in), in, start, end, w, numWorkers)
+			deflatePart(options, btype, end == len(in), in, start, end, w, numWorkers, &scratch)
 		}
 		return
 	}
